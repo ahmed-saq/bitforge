@@ -438,3 +438,100 @@
     (ok new-exp)
   )
 )
+
+;; Upgrade Card Level
+(define-public (upgrade-card-level (card-id uint))
+  (let (
+    (card (unwrap! (map-get? card-details card-id) err-not-found))
+    (current-level (get level card))
+    (current-exp (get experience card))
+    (required-exp (* current-level u100))
+    (status (default-to 
+              {locked: false, cooldown-until: u0, last-action: u0, upgrade-count: u0} 
+              (map-get? card-status card-id)))
+  )
+    (asserts! (is-owner card-id) err-not-authorized)
+    (asserts! (check-card-not-locked card-id) err-card-locked)
+    (asserts! (>= current-exp required-exp) err-upgrade-requirements)
+    
+    (map-set card-details card-id 
+      (merge card 
+        {
+          level: (+ current-level u1),
+          experience: (- current-exp required-exp)
+        }
+      )
+    )
+    
+    (map-set card-status card-id 
+      (merge status 
+        {
+          upgrade-count: (+ (get upgrade-count status) u1),
+          last-action: stacks-block-height
+        }
+      )
+    )
+    
+    (ok (+ current-level u1))
+  )
+)
+
+;; ========================================
+;; READ-ONLY FUNCTIONS - Data Retrieval
+;; ========================================
+
+;; Get Card Metadata
+(define-read-only (get-card-details (card-id uint))
+  (ok (unwrap! (map-get? card-details card-id) err-not-found))
+)
+
+;; Get Card Owner
+(define-read-only (get-card-owner (card-id uint))
+  (ok (unwrap! (map-get? card-ownership card-id) err-not-found))
+)
+
+;; Get Card Status
+(define-read-only (get-card-status (card-id uint))
+  (ok (default-to 
+    {locked: false, cooldown-until: u0, last-action: u0, upgrade-count: u0} 
+    (map-get? card-status card-id)))
+)
+
+;; Get User Statistics
+(define-read-only (get-user-stats (user principal))
+  (ok (default-to 
+    {
+      cards-owned: u0,
+      cards-created: u0,
+      cards-sold: u0,
+      cards-purchased: u0,
+      total-spent: u0,
+      total-earned: u0
+    } 
+    (map-get? user-stats user)))
+)
+
+;; Get Last Minted Card ID
+(define-read-only (get-last-card-id)
+  (ok (var-get last-card-id))
+)
+
+;; Get Active Marketplace Listing
+(define-read-only (get-marketplace-listing (card-id uint))
+  (ok (unwrap! (map-get? marketplace-listings card-id) err-not-found))
+)
+
+;; Get Required Experience for Next Level
+(define-read-only (get-required-exp-for-level (level uint))
+  (ok (* level u100))
+)
+
+;; Get Total System Statistics
+(define-read-only (get-system-stats)
+  (ok {
+    total-cards: (var-get total-cards-created),
+    total-trades: (var-get total-cards-traded),
+    total-volume: (var-get total-marketplace-volume),
+    marketplace-fee: (var-get marketplace-fee)
+  })
+)
