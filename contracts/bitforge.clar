@@ -301,3 +301,140 @@
     (ok new-id)
   )
 )
+
+;; Transfer Card Ownership
+(define-public (transfer-card (card-id uint) (recipient principal))
+  (begin
+    (asserts! (is-owner card-id) err-not-authorized)
+    (asserts! (check-card-not-locked card-id) err-card-locked)
+    
+    (try! (nft-transfer? crypto-card card-id tx-sender recipient))
+    (map-set card-ownership card-id recipient)
+    
+    (increment-user-stat recipient "cards-owned")
+    
+    (ok true)
+  )
+)
+
+;; ========================================
+;; PUBLIC FUNCTIONS - Marketplace
+;; ========================================
+
+;; List Card for Sale
+(define-public (list-card-for-sale (card-id uint) (price uint) (expires-in uint))
+  (let (
+    (expires-at (+ stacks-block-height expires-in))
+  )
+    (asserts! (var-get marketplace-enabled) err-marketplace-disabled)
+    (asserts! (is-owner card-id) err-not-authorized)
+    (asserts! (check-card-not-locked card-id) err-card-locked)
+    
+    (map-set marketplace-listings card-id 
+      {
+        seller: tx-sender,
+        price: price,
+        listed-at: stacks-block-height,
+        expires-at: expires-at
+      }
+    )
+    
+    (map-set card-status card-id 
+      (merge 
+        (default-to 
+          {locked: false, cooldown-until: u0, last-action: stacks-block-height, upgrade-count: u0} 
+          (map-get? card-status card-id)
+        )
+        {locked: true}
+      )
+    )
+    
+    (ok true)
+  )
+)
+
+;; Cancel Marketplace Listing
+(define-public (cancel-listing (card-id uint))
+  (let (
+    (listing (unwrap! (map-get? marketplace-listings card-id) err-not-found))
+  )
+    (asserts! (is-eq (get seller listing) tx-sender) err-not-authorized)
+    
+    (map-delete marketplace-listings card-id)
+    (map-set card-status card-id 
+      (merge 
+        (default-to 
+          {locked: true, cooldown-until: u0, last-action: stacks-block-height, upgrade-count: u0} 
+          (map-get? card-status card-id)
+        )
+        {locked: false}
+      )
+    )
+    
+    (ok true)
+  )
+)
+
+;; Purchase Card from Marketplace
+(define-public (buy-card (card-id uint))
+  (let (
+    (listing (unwrap! (map-get? marketplace-listings card-id) err-not-found))
+    (seller (get seller listing))
+    (price (get price listing))
+    (fee (calculate-fee price))
+    (seller-amount (- price fee))
+  )
+    (asserts! (var-get marketplace-enabled) err-marketplace-disabled)
+    (asserts! (<= stacks-block-height (get expires-at listing)) err-not-found)
+    
+    ;; Transfer STX from buyer to seller and pay fee
+    (try! (stx-transfer? price tx-sender seller))
+    
+    ;; Transfer NFT ownership
+    (try! (nft-transfer? crypto-card card-id seller tx-sender))
+    (map-set card-ownership card-id tx-sender)
+    
+    ;; Update card status
+    (map-set card-status card-id 
+      (merge 
+        (default-to 
+          {locked: true, cooldown-until: u0, last-action: stacks-block-height, upgrade-count: u0} 
+          (map-get? card-status card-id)
+        )
+        {locked: false, last-action: stacks-block-height}
+      )
+    )
+    
+    ;; Remove listing
+    (map-delete marketplace-listings card-id)
+    
+    ;; Update stats
+    (increment-user-stat tx-sender "cards-owned")
+    (increment-user-stat tx-sender "cards-purchased")
+    (increment-user-stat seller "cards-sold")
+    (var-set total-cards-traded (+ (var-get total-cards-traded) u1))
+    (var-set total-marketplace-volume (+ (var-get total-marketplace-volume) price))
+    
+    (ok true)
+  )
+)
+
+;; ========================================
+;; PUBLIC FUNCTIONS - Card Progression
+;; ========================================
+
+;; Add Experience Points to Card
+(define-public (add-card-experience (card-id uint) (amount uint))
+  (let (
+    (card (unwrap! (map-get? card-details card-id) err-not-found))
+    (current-exp (get experience card))
+    (new-exp (+ current-exp amount))
+  )
+    (asserts! (is-owner card-id) err-not-authorized)
+    (asserts! (check-card-not-locked card-id) err-card-locked)
+    
+    (map-set card-details card-id (merge card {experience: new-exp}))
+    
+    (ok new-exp)
+  )
+)
