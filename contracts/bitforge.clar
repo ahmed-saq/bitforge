@@ -137,3 +137,167 @@
     (is-eq tx-sender owner)
   )
 )
+
+(define-private (is-contract-owner)
+  (is-eq tx-sender contract-owner)
+)
+
+(define-private (calculate-fee (amount uint))
+  (/ (* amount (var-get marketplace-fee)) u1000)
+)
+
+(define-private (update-user-stat (user principal) (stat-key (string-ascii 20)) (value uint))
+  (let (
+    (current-stats (default-to 
+      {
+        cards-owned: u0,
+        cards-created: u0,
+        cards-sold: u0,
+        cards-purchased: u0,
+        total-spent: u0,
+        total-earned: u0
+      } 
+      (map-get? user-stats user)))
+    (updated-stats 
+      (if (is-eq stat-key "cards-owned")
+        (merge current-stats {cards-owned: value})
+        (if (is-eq stat-key "cards-created")
+          (merge current-stats {cards-created: value})
+          (if (is-eq stat-key "cards-sold")
+            (merge current-stats {cards-sold: value})
+            (if (is-eq stat-key "cards-purchased")
+              (merge current-stats {cards-purchased: value})
+              (if (is-eq stat-key "total-spent")
+                (merge current-stats {total-spent: value})
+                (if (is-eq stat-key "total-earned")
+                  (merge current-stats {total-earned: value})
+                  current-stats
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+    (map-set user-stats user updated-stats)
+  )
+)
+
+(define-private (increment-user-stat (user principal) (stat-key (string-ascii 20)))
+  (let (
+    (current-stats (default-to 
+      {
+        cards-owned: u0,
+        cards-created: u0,
+        cards-sold: u0,
+        cards-purchased: u0,
+        total-spent: u0,
+        total-earned: u0
+      } 
+      (map-get? user-stats user)))
+    (updated-stats 
+      (if (is-eq stat-key "cards-owned")
+        (merge current-stats {cards-owned: (+ (get cards-owned current-stats) u1)})
+        (if (is-eq stat-key "cards-created")
+          (merge current-stats {cards-created: (+ (get cards-created current-stats) u1)})
+          (if (is-eq stat-key "cards-sold")
+            (merge current-stats {cards-sold: (+ (get cards-sold current-stats) u1)})
+            (if (is-eq stat-key "cards-purchased")
+              (merge current-stats {cards-purchased: (+ (get cards-purchased current-stats) u1)})
+              current-stats
+            )
+          )
+        )
+      )
+    )
+  )
+    (map-set user-stats user updated-stats)
+  )
+)
+
+(define-private (is-valid-rarity (rarity uint))
+  (and (>= rarity rarity-common) (<= rarity rarity-mythic))
+)
+
+(define-private (check-card-not-locked (card-id uint))
+  (let (
+    (status (default-to {locked: false, cooldown-until: u0, last-action: u0, upgrade-count: u0} 
+             (map-get? card-status card-id)))
+  )
+    (not (get locked status))
+  )
+)
+
+(define-private (is-valid-string (str (string-ascii 64)))
+  (> (len str) u0)
+)
+
+(define-private (is-valid-utf8-string (str (string-utf8 256)))
+  (> (len str) u0)
+)
+
+(define-private (is-valid-price (price uint))
+  (> price u0)
+)
+
+(define-private (is-valid-principal (address principal))
+  (not (is-eq address contract-owner))
+)
+
+;; ========================================
+;; PUBLIC FUNCTIONS - Core Operations
+;; ========================================
+
+;; Create New Card
+(define-public (create-card (name (string-ascii 64)) 
+                           (description (string-ascii 256)) 
+                           (image-uri (string-utf8 256))
+                           (rarity uint)
+                           (attributes (list 10 {trait: (string-ascii 32), value: (string-ascii 32)}))
+                           (series (string-ascii 32)))
+  (let
+    (
+      (new-id (+ (var-get last-card-id) u1))
+    )
+    ;; Input validation
+    (asserts! (is-valid-string name) err-invalid-input)
+    (asserts! (is-valid-utf8-string image-uri) err-invalid-input)
+    (asserts! (is-valid-rarity rarity) err-invalid-rarity)
+    
+    (try! (nft-mint? crypto-card new-id tx-sender))
+    
+    (map-set card-details new-id 
+      {
+        name: name,
+        description: description,
+        image-uri: image-uri,
+        rarity: rarity,
+        attributes: attributes,
+        created-at: stacks-block-height,
+        level: u1,
+        experience: u0,
+        edition: u1,
+        series: series
+      }
+    )
+    
+    (map-set card-ownership new-id tx-sender)
+    (map-set card-status new-id 
+      {
+        locked: false,
+        cooldown-until: u0,
+        last-action: stacks-block-height,
+        upgrade-count: u0
+      }
+    )
+    
+    (var-set last-card-id new-id)
+    (var-set total-cards-created (+ (var-get total-cards-created) u1))
+    
+    (increment-user-stat tx-sender "cards-owned")
+    (increment-user-stat tx-sender "cards-created")
+    
+    (ok new-id)
+  )
+)
